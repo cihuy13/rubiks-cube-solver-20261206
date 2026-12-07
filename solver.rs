@@ -721,6 +721,30 @@ pub fn solve_cube(cube: &Cubie, cfg: &Config, total_nodes: &mut u64) -> ([u8;32]
         }
         if cfg.rounds==1 { cap = cap.saturating_mul(4); }
     }
+    // G1-sandwich premove tails: depth-1 premove + probe on the premoved cube,
+    // all 6 views, small deterministic cap per premove/view (measured +8.4k fresh).
+    if best_len > 16 {
+        for m in 0..18usize {
+            let pc = apply_move(cube, m);
+            for view in 0..cfg.views {
+                let vc = view_cube(&pc, view);
+                let mut s = Search::new(25_000);
+                s.expand_g1 = cfg.expand_g1; s.seed = 1000 + (m*6+view) as u32;
+                let mut bl = best_len - 1;
+                if s.probe(&vc, &mut bl) && bl + 1 < best_len {
+                    let mut out = [0u8;32];
+                    let n = unview_solution(&s.sol[0..s.sol_len], view, &mut out);
+                    if n + 1 < best_len {
+                        best[0] = m as u8;
+                        best[1..1+n].copy_from_slice(&out[..n]);
+                        best_len = n + 1;
+                    }
+                }
+                *total_nodes += s.nodes;
+            }
+            if best_len <= 16 { break; }
+        }
+    }
     (best, best_len)
 }
 

@@ -391,12 +391,22 @@ impl Search {
         unsafe {
             let pf = (prev_face+1) as usize;
             let cnt = ALLOWED2.1[pf];
+            // candidates: (h, slot, ncp, nep, nsp)
+            let mut cand = [(0usize,0usize,0usize,0usize,0usize);10];
+            let mut nc = 0usize;
             for i in 0..cnt {
                 let slot = *ALLOWED2.0.get_unchecked(pf).get_unchecked(i) as usize;
                 let ncp = *CP_MOVE.get_unchecked(cp).get_unchecked(slot) as usize;
                 let nep = *EP_MOVE.get_unchecked(ep).get_unchecked(slot) as usize;
                 let nsp = *SP_MOVE.get_unchecked(sp).get_unchecked(slot) as usize;
-                if h2_over(ncp,nep,nsp,rem-1) { continue; }
+                let h = h2(ncp,nep,nsp);
+                if h > rem-1 { continue; }
+                cand[nc] = (h, slot, ncp, nep, nsp); nc += 1;
+            }
+            // heuristic-ordered children: measured fewer nodes, better endpoints
+            for a in 1..nc { let mut b = a; while b > 0 && cand[b].0 < cand[b-1].0 { cand.swap(b,b-1); b -= 1; } }
+            for i in 0..nc {
+                let (_, slot, ncp, nep, nsp) = cand[i];
                 let m = PHASE2_MOVES[slot];
                 self.path[depth] = m as u8;
                 if self.phase2(rem-1, ncp, nep, nsp, (m/3) as i32, depth+1) { return true; }
@@ -494,6 +504,9 @@ impl Search {
             let pf = (prev_face+1) as usize;
             let cnt = ALLOWED.1[pf];
             let rot = if self.seed==0 {0} else { ((twist as u32).wrapping_mul(2654435761) ^ (flip as u32).wrapping_mul(40503) ^ (slice as u32).wrapping_mul(65599) ^ self.seed.wrapping_mul(2246822519)) as usize % cnt };
+            // candidates: (h, m, nt, nf, ns)
+            let mut cand = [(0usize,0usize,0usize,0usize,0usize);18];
+            let mut nc = 0usize;
             for ii in 0..cnt {
                 let i = (ii+rot)%cnt;
                 let m = *ALLOWED.0.get_unchecked(pf).get_unchecked(i) as usize;
@@ -503,6 +516,12 @@ impl Search {
                 let nf = *FLIP_MOVE.get_unchecked(flip).get_unchecked(m) as usize;
                 if H1_MODE!=1 && H1_MODE!=3 && *PRUNE_SF.get_unchecked(ns*2048+nf) as usize > limit { continue; }
                 if (USE_TF || H1_MODE==3) && *PRUNE_TF.get_unchecked(nt*2048+nf) as usize > limit { continue; }
+                let h = h1(nt,nf,ns);
+                cand[nc] = (h, m, nt, nf, ns); nc += 1;
+            }
+            for a in 1..nc { let mut b = a; while b > 0 && cand[b].0 < cand[b-1].0 { cand.swap(b,b-1); b -= 1; } }
+            for i in 0..nc {
+                let (_, m, nt, nf, ns) = cand[i];
                 self.path[depth] = m as u8;
                 if self.probe_exact(cube, depth+1, d1, best_len, nt, nf, ns, (m/3) as i32) { improved = true; }
                 if self.aborted { return improved; }
@@ -723,29 +742,32 @@ pub fn solve_cube(cube: &Cubie, cfg: &Config, total_nodes: &mut u64) -> ([u8;32]
     }
     // G1-sandwich premove tails: depth-1 premove + probe on the premoved cube,
     // all 6 views, small deterministic cap per premove/view (measured +8.4k fresh).
-    if best_len > 16 {
+    premove_pass(cube, cfg, &mut best, &mut best_len, total_nodes);
+    (best, best_len)
+}
+pub fn premove_pass(cube: &Cubie, cfg: &Config, best: &mut [u8;32], best_len: &mut usize, total_nodes: &mut u64) {
+    if *best_len > 16 {
         for m in 0..18usize {
             let pc = apply_move(cube, m);
             for view in 0..cfg.views {
                 let vc = view_cube(&pc, view);
                 let mut s = Search::new(25_000);
                 s.expand_g1 = cfg.expand_g1; s.seed = 1000 + (m*6+view) as u32;
-                let mut bl = best_len - 1;
-                if s.probe(&vc, &mut bl) && bl + 1 < best_len {
+                let mut bl = *best_len - 1;
+                if s.probe(&vc, &mut bl) && bl + 1 < *best_len {
                     let mut out = [0u8;32];
                     let n = unview_solution(&s.sol[0..s.sol_len], view, &mut out);
-                    if n + 1 < best_len {
+                    if n + 1 < *best_len {
                         best[0] = m as u8;
                         best[1..1+n].copy_from_slice(&out[..n]);
-                        best_len = n + 1;
+                        *best_len = n + 1;
                     }
                 }
                 *total_nodes += s.nodes;
             }
-            if best_len <= 16 { break; }
+            if *best_len <= 16 { break; }
         }
     }
-    (best, best_len)
 }
 
 // ---- WASM interface ----

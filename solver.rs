@@ -190,7 +190,7 @@ static mut PRUNE_CS: [u8;40320*24] = [0;40320*24];
 static mut PRUNE_ES: [u8;40320*24] = [0;40320*24];
 static mut QUEUE: [u32;2187*2048] = [0;2187*2048];
 static mut INITED: bool = false;
-pub static mut USE_TF: bool = false;
+pub static mut USE_TF: bool = true;
 pub static mut H1_MODE: u8 = 0;
 pub static mut PREMOVE: usize = 0; //0 both 1 ST only 2 SF only
 
@@ -601,6 +601,61 @@ impl Default for Config {
     fn default() -> Self { Config { cap_per_view: 2_000_000, rounds: 1, order_by_h: false, expand_g1: true, views: 6, min_depth: 13 } }
 }
 
+pub fn incumbent_cube(cube: &Cubie, cfg: &Config, total_nodes: &mut u64) -> ([u8;32], usize) {
+    let mut best = [0u8;32]; let mut best_len = 99usize;
+    for view in 0..cfg.views {
+        let vc = view_cube(cube, view);
+        let mut s = Search::new(5_000_000);
+        s.order_by_h = cfg.order_by_h; s.expand_g1 = cfg.expand_g1;
+        if s.quick_solve(&vc) {
+            let mut out = [0u8;32];
+            let n = unview_solution(&s.sol[0..s.sol_len], view, &mut out);
+            if n < best_len { best = out; best_len = n; }
+        }
+        *total_nodes += s.nodes;
+    }
+    (best, best_len)
+}
+pub fn probe_round(cube: &Cubie, cfg: &Config, best: &mut [u8;32], best_len: &mut usize, cap: u64, seed_base: u32, total_nodes: &mut u64) {
+    for view in 0..cfg.views {
+        if *best_len <= 15 { break; }
+        let vc = view_cube(cube, view);
+        let mut s = Search::new(cap);
+        s.order_by_h = cfg.order_by_h; s.expand_g1 = cfg.expand_g1; s.seed = seed_base + view as u32 + 1;
+        let mut bl = *best_len;
+        if s.probe(&vc, &mut bl) {
+            let mut out = [0u8;32];
+            let n = unview_solution(&s.sol[0..s.sol_len], view, &mut out);
+            if n < *best_len { *best = out; *best_len = n; }
+        }
+        *total_nodes += s.nodes;
+    }
+}
+// Set-level worst-gap allocation: incumbent all, probe all, extra rounds only for worst cubes.
+pub fn solve_set(cubes: &[Cubie;10], cfg: &Config, total_nodes: &mut u64) -> [([u8;32], usize);10] {
+    let mut out = [([0u8;32], 99usize);10];
+    for i in 0..10 { out[i] = incumbent_cube(&cubes[i], cfg, total_nodes); }
+    for r in 0..cfg.rounds {
+        for i in 0..10 {
+            let (mut b, mut bl) = out[i];
+            probe_round(&cubes[i], cfg, &mut b, &mut bl, cfg.cap_per_view, (r*6) as u32, total_nodes);
+            out[i] = (b, bl);
+        }
+    }
+    let extra: [(u64, usize, u32);4] = [
+        (cfg.cap_per_view*2, 19, 100), (cfg.cap_per_view*2, 19, 200),
+        (cfg.cap_per_view*4, 18, 300), (cfg.cap_per_view*4, 18, 400),
+    ];
+    for (cap, thresh, seed) in extra {
+        for i in 0..10 {
+            if out[i].1 < thresh { continue; }
+            let (mut b, mut bl) = out[i];
+            probe_round(&cubes[i], cfg, &mut b, &mut bl, cap, seed, total_nodes);
+            out[i] = (b, bl);
+        }
+    }
+    out
+}
 // Solve one cube: incumbent first (all views quick), then descending target search.
 pub fn solve_cube(cube: &Cubie, cfg: &Config, total_nodes: &mut u64) -> ([u8;32], usize) {
     let mut best = [0u8;32]; let mut best_len = 99usize;
